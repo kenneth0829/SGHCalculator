@@ -17,8 +17,10 @@ button{cursor:pointer;font-weight:650;color:#be1027}button.primary{background:#c
 <h2>Connect GitHub</h2>
 <p><a href="https://github.com/settings/personal-access-tokens/new?name=SGH%20Calculator&contents=write" target="_blank" rel="noopener noreferrer">Create a fine-grained token ↗</a> for only <b>kenneth0829/SGHCalculator</b> with <b>Contents → Read and write</b>. Keep it private.</p>
 <label>GitHub token<input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></label>
-<button id="connect">Connect for this page</button>
-<small id="hint">Connect before editing. The token stays in memory until you disconnect or leave. Saving publishes all pending edits.</small>
+<label><input id="remember" type="checkbox" style="width:auto;accent-color:#ca1229"> Remember this device</label>
+<p>Use only on a private browser profile. Anyone using this profile or scripts on kenneth0829.github.io could use the saved connection.</p>
+<div class="grid"><button id="connect" disabled>Connect GitHub</button><button id="forget" hidden>Forget this device</button></div>
+<small id="hint">Connect before editing. Remembering saves an encrypted token in this browser until you forget it or clear site data. Saving publishes all pending edits.</small>
 </section>
 <main hidden>
 <section>
@@ -51,6 +53,29 @@ async function source(){
 function exportPage(html,rows){
  return html.replace(pattern,()=> '  const models = '+JSON.stringify(rows).replaceAll('<','\\u003c')+';')
  .replace(/for \d+ models across \d+ brands/,'for '+rows.length+' models across '+new Set(rows.map(r=>r.brand)).size+' brands');
+}
+function vault(action,value){
+ return new Promise((resolve,reject)=>{
+  const req=indexedDB.open('SGHCalculator-access',1);
+  req.onupgradeneeded=()=>req.result.createObjectStore('credentials');
+  req.onerror=()=>reject(req.error);
+  req.onsuccess=()=>{
+   const db=req.result;
+   try{
+    const tx=db.transaction('credentials',action==='get'?'readonly':'readwrite');
+    const store=tx.objectStore('credentials');
+    const op=action==='put'?store.put(value,'github'):store[action]('github');
+    tx.oncomplete=()=>resolve(op.result);
+    tx.onabort=()=>reject(tx.error);
+   }catch(e){reject(e)}finally{db.close()}
+  };
+ });
+}
+async function rememberSecret(secret){
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(secret));
+ await vault('put',{key,iv,cipher});
 }
 async function start(){
  let {base}=await source(),key='sgh-catalog-draft-v1';
@@ -94,25 +119,51 @@ async function start(){
  }
  function decode(file){return new TextDecoder().decode(Uint8Array.from(atob(file.content),c=>c.charCodeAt(0)))}
  function encode(html){let s='';for(const b of new TextEncoder().encode(html))s+=String.fromCharCode(b);return btoa(s)}
+ let remembered=false;
  function controls(){
+  el('remember').disabled=!!token||remembered;
+  el('remember').checked=remembered;
+  el('token').disabled=remembered||!!token;
   el('publish').disabled=!pending||!token;el('reset').disabled=!pending;
-  el('token').disabled=!!token;el('connect').textContent=token?'Disconnect GitHub':'Connect for this page';
+  el('connect').textContent=token?(remembered?'Disconnect & forget':'Disconnect GitHub'):(remembered?'Retry saved connection':'Connect GitHub');el('forget').hidden=!remembered||!!token;
   form.querySelector('button').textContent=token?'Save & publish':'Save to draft';
  }
- function lock(value){busy=value;document.querySelector('main').inert=value;el('connect').disabled=value}
- el('connect').onclick=async()=>{
-  if(token){token='';controls();return report('Disconnected. New changes will stay in this browser.')}
-  const secret=el('token').value.trim();el('token').value='';
-  if(!secret.startsWith('github_pat_'))return report('Enter a fine-grained GitHub token.');
+ function lock(value){busy=value;document.querySelector('main').inert=value;el('connect').disabled=value;el('forget').disabled=value;el('remember').disabled=value||!!token||remembered;el('token').disabled=value||!!token||remembered}
+ async function forget(){
+  lock(true);token='';
+  try{
+   if(remembered)await vault('delete');
+   remembered=false;
+   report('Disconnected. No saved connection in this browser.');
+  }catch{report('Could not remove the saved token. Clear site data or revoke it in GitHub.')}
+  finally{controls();lock(false)}
+ }
+ el('forget').onclick=forget;
+ el('connect').onclick=()=>token?forget():connect(remembered);
+ async function connect(restore){
+  const keep=el('remember').checked;
+  let secret=el('token').value.trim();el('token').value='';
   lock(true);
   try{
+   if(restore){
+    const record=await vault('get');
+    if(!record){remembered=false;return}
+    remembered=true;
+    secret=new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv},record.key,record.cipher));
+   }
+   if(!secret.startsWith('github_pat_'))return report('Enter a fine-grained GitHub token.');
    const latest=decode(await api(secret)).match(pattern)[1];
    if(latest!==base){
     if(pending)throw Error('GitHub has newer prices. Review your draft before discarding it and reconnecting.');
     base=latest;rows=JSON.parse(base);refresh(rows[0].id,'Latest prices loaded');
    }
-   token=secret;controls();report(pending?'Connected. Publishing will include your pending draft.':'Connected. Save & publish updates the customer calculator.');
-  }catch(e){report(e.message)}finally{lock(false)}
+   token=secret;
+   if(keep&&!restore){
+    try{await rememberSecret(secret);remembered=true}
+    catch{return report('Connected for this page only. Browser storage unavailable.')}
+   }
+   report((remembered?'Device remembered. ':'')+(pending?'Connected. Publishing will include your pending draft.':'Connected. Save & publish updates the customer calculator.'));
+  }catch(e){report((restore?'Automatic connection failed. ':'')+e.message)}finally{controls();lock(false)}
  };
  async function publish(){
   if(!token||busy||!pending)return;
@@ -147,7 +198,9 @@ async function start(){
  controls();
  refresh(rows[0].id,draft?.base===base?'Local draft loaded':'Published catalogue loaded');
  window.addEventListener('pagehide',()=>{token='';el('token').value='';controls()});
+ window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
  document.querySelector('main').hidden=false;
+ await connect(true);
 }
 start().catch(()=>statusLine.textContent='Unable to open catalogue. Enable browser storage and reload this page.');
 </script></html>
