@@ -13,6 +13,13 @@ button{cursor:pointer;font-weight:650;color:#be1027}button.primary{background:#c
 </style>
 <header><h1>SGH &nbsp; / &nbsp; Manage models</h1><a href="./">Open customer calculator ↗</a></header>
 <p id="status" role="status">Loading current prices…</p>
+<section>
+<h2>Connect GitHub</h2>
+<p><a href="https://github.com/settings/personal-access-tokens/new?name=SGH%20Calculator&contents=write" target="_blank" rel="noopener noreferrer">Create a fine-grained token ↗</a> for only <b>kenneth0829/SGHCalculator</b> with <b>Contents → Read and write</b>. Keep it private.</p>
+<label>GitHub token<input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></label>
+<button id="connect">Connect for this page</button>
+<small id="hint">Connect before editing. The token stays in memory until you disconnect or leave. Saving publishes all pending edits.</small>
+</section>
 <main hidden>
 <section>
 <label>Motorcycle<select id="bike"><option value="">＋ Add a new model</option></select></label>
@@ -27,11 +34,10 @@ button{cursor:pointer;font-weight:650;color:#be1027}button.primary{background:#c
 </div>
 <small>Changing the price, deposit, rate or term replaces listed payments with estimates for this bike. Choose “Add a new model” at the top to add a bike.</small>
 <output id="plans"></output>
-<div class="grid"><button class="primary">Save to draft</button><button type="button" id="remove">Delete model</button></div>
+<div class="grid"><button class="primary">Save &amp; publish</button><button type="button" id="remove">Delete model</button></div>
 </form></section>
-<section><h2>Publish your draft</h2>
-<p>Drafts stay in this browser. Download the saved catalogue, then <a target="_blank" rel="noopener" href="https://github.com/kenneth0829/SGHCalculator/upload/main">open GitHub upload ↗</a>. Upload the file named <b>index.html</b> and choose <b>Commit changes</b>. Only repository editors can publish.</p>
-<div class="grid"><button class="primary" id="download">Download index.html</button><button id="reset">Discard draft</button></div></section>
+<section><h2>Pending changes</h2><p>Changes saved as drafts stay in this browser until published. GitHub Pages can take a few minutes to update.</p>
+<button id="publish">Publish pending draft</button><button id="reset">Discard draft</button></section>
 </main>
 <script>
 const el=id=>document.getElementById(id), bike=el('bike'), form=el('edit'), statusLine=el('status');
@@ -47,7 +53,7 @@ function exportPage(html,rows){
  .replace(/for \d+ models across \d+ brands/,'for '+rows.length+' models across '+new Set(rows.map(r=>r.brand)).size+' brands');
 }
 async function start(){
- const {base}=await source(),key='sgh-catalog-draft-v1';
+ let {base}=await source(),key='sgh-catalog-draft-v1';
  const draft=JSON.parse(localStorage.getItem(key)||'null');
  let rows=draft?.base===base?draft.rows:JSON.parse(base);
  const current=()=>rows.find(x=>x.id===Number(bike.value));
@@ -78,27 +84,69 @@ async function start(){
   const x=read();
   el('plans').textContent=x?(x.manual?'Estimated':'Listed')+' at minimum · '+x.terms.map(y=>y+' yr RM '+(x.listedPlans.find(p=>p.years===y)?.monthly??Math.round(((x.price-x.minimum)*x.monthlyRate*(y*12)+(x.price-x.minimum))/(y*12)))).join(' / '):'Fill in all fields. The deposit must be below the price.';
  }
+ let token='',busy=false,pending=draft?.base===base;
+ const endpoint='https://api.github.com/repos/kenneth0829/SGHCalculator/contents/index.html';
+ function report(msg){statusLine.textContent=msg;window.scrollTo(0,0)}
+ async function api(secret,body){
+  const res=await fetch(endpoint+(body?'':'?ref=main'),{method:body?'PUT':'GET',cache:'no-store',redirect:'error',credentials:'omit',headers:{Authorization:'Bearer '+secret,Accept:'application/vnd.github+json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  if(!res.ok)throw Error([409,422].includes(res.status)?'Catalogue changed. Reload to review.':'GitHub error '+res.status+'. Check your token and repository permissions.');
+  return res.json();
+ }
+ function decode(file){return new TextDecoder().decode(Uint8Array.from(atob(file.content),c=>c.charCodeAt(0)))}
+ function encode(html){let s='';for(const b of new TextEncoder().encode(html))s+=String.fromCharCode(b);return btoa(s)}
+ function controls(){
+  el('publish').disabled=!pending||!token;el('reset').disabled=!pending;
+  el('token').disabled=!!token;el('connect').textContent=token?'Disconnect GitHub':'Connect for this page';
+  form.querySelector('button').textContent=token?'Save & publish':'Save to draft';
+ }
+ function lock(value){busy=value;document.querySelector('main').inert=value;el('connect').disabled=value}
+ el('connect').onclick=async()=>{
+  if(token){token='';controls();return report('Disconnected. New changes will stay in this browser.')}
+  const secret=el('token').value.trim();el('token').value='';
+  if(!secret.startsWith('github_pat_'))return report('Enter a fine-grained GitHub token.');
+  lock(true);
+  try{
+   const latest=decode(await api(secret)).match(pattern)[1];
+   if(latest!==base){
+    if(pending)throw Error('GitHub has newer prices. Review your draft before discarding it and reconnecting.');
+    base=latest;rows=JSON.parse(base);refresh(rows[0].id,'Latest prices loaded');
+   }
+   token=secret;controls();report(pending?'Connected. Publishing will include your pending draft.':'Connected. Save & publish updates the customer calculator.');
+  }catch(e){report(e.message)}finally{lock(false)}
+ };
+ async function publish(){
+  if(!token||busy||!pending)return;
+  lock(true);report('Saving to GitHub…');
+  try{
+   const file=await api(token),html=decode(file),latest=html.match(pattern)[1];
+   const updated=exportPage(html,rows),nextBase=updated.match(pattern)[1];
+   if(latest!==nextBase){
+    if(latest!==base)throw Error('Newer changes found. Reload and review before editing.');
+    await api(token,{message:'Update SGH motorcycle catalogue',branch:'main',sha:file.sha,content:encode(updated)});
+   }
+   base=nextBase;pending=false;localStorage.removeItem(key);
+   report('Saved to GitHub. The customer calculator should update in a few minutes.');
+  }catch(e){report('Publication unconfirmed. Draft retained. '+e.message)}
+  finally{controls();lock(false)}
+ }
+ el('publish').onclick=publish;
  function save(next,id,msg){
+  if(busy)return;
   try{localStorage.setItem(key,JSON.stringify({base,rows:next}))}catch{return alert('Draft could not be saved. Check browser storage.')}
-  rows=next;refresh(id,msg);window.scrollTo(0,0);
+  rows=next;pending=true;refresh(id,msg);controls();window.scrollTo(0,0);return publish();
  }
  form.oninput=preview;bike.onchange=fill;
  form.onsubmit=e=>{
   e.preventDefault();const x=read();
   if(!x)return alert('Check the name and down payment.');
   if(rows.some(r=>r.id!==x.id&&r.name.toLowerCase()===x.name.toLowerCase()))return alert('That model already exists.');
-  save([...rows.filter(r=>r.id!==x.id),x],x.id,x.name+' saved in this browser');
+  return save([...rows.filter(r=>r.id!==x.id),x],x.id,x.name+' saved in this browser');
  };
- el('remove').onclick=()=>{const x=current();if(x&&rows.length>1&&confirm('Remove '+x.name+' from your draft?'))save(rows.filter(r=>r!==x),'',x.name+' removed from draft')};
+ el('remove').onclick=()=>{const x=current();if(x&&rows.length>1&&confirm('Remove '+x.name+(token?' and publish the deletion?':' from your draft?')))return save(rows.filter(r=>r!==x),'',x.name+' removed from draft')};
  el('reset').onclick=()=>{if(confirm('Discard all draft changes?')){localStorage.removeItem(key);location.reload()}};
- el('download').onclick=async()=>{
-  try{
-   const latest=await source();
-   if(latest.base!==base)return alert('The public catalogue changed. Reload before editing.');
-   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([exportPage(latest.html,rows)],{type:'text/html;charset=utf-8'}));a.download='index.html';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-  }catch{alert('Unable to check the public catalogue. Please retry.')}
- };
+ controls();
  refresh(rows[0].id,draft?.base===base?'Local draft loaded':'Published catalogue loaded');
+ window.addEventListener('pagehide',()=>{token='';el('token').value='';controls()});
  document.querySelector('main').hidden=false;
 }
 start().catch(()=>statusLine.textContent='Unable to open catalogue. Enable browser storage and reload this page.');
