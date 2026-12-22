@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SGH | Manage models</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:22px 14px;background:#f4f4f6;color:#212127;font:16px/1.5 system-ui;max-width:780px}
+header,section{padding:clamp(16px,4vw,30px);border-radius:20px;margin-bottom:18px;background:white}
+header{background:#1c1c21;color:white;border-left:8px solid #d4132b}h1,h2,p{margin:0 0 10px}h1{font-size:25px}h2{font-size:20px}
+p,small{font-size:14px}a{color:#bb1027;font-weight:650}header a{color:white}label{display:block;font-size:14px;font-weight:650;margin-bottom:14px}
+input,select,button{width:100%;font:inherit;font-size:16px;border:1px solid #cccdd3;border-radius:10px;padding:12px;background:white;color:inherit;margin-top:5px}
+button{cursor:pointer;font-weight:650;color:#be1027}button.primary{background:#ca1229;color:white;border-color:transparent}button:disabled{opacity:.45;cursor:default}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 14px}
+#status{color:#a31023;font-weight:bold;margin:12px 0}output{display:block;background:#f5f5f7;padding:14px;border-radius:12px;font-size:14px;margin:12px 0}
+</style>
+<header><h1>SGH &nbsp; / &nbsp; Manage models</h1><a href="./">Open customer calculator ↗</a></header>
+<p id="status" role="status">Loading current prices…</p>
+<main hidden>
+<section>
+<label>Motorcycle<select id="bike"><option value="">＋ Add a new model</option></select></label>
+<form id="edit">
+<div class="grid">
+<label>Brand<input id="brand" required maxlength="40" list="makes"></label><datalist id="makes"></datalist>
+<label>Model without brand<input id="model" required maxlength="90"></label>
+<label>Repayment price (RM)<input id="price" type="number" min="1" max="9999999" required></label>
+<label>Minimum down payment (RM)<input id="minimum" type="number" min="0" required></label>
+<label>Monthly flat rate (%)<input id="rate" type="number" step="any" min="0" max="100" required></label>
+<label>Longest term (years)<input id="years" type="number" min="2" max="7" required></label>
+</div>
+<small>Changing the price, deposit, rate or term replaces listed payments with estimates for this bike. Choose “Add a new model” at the top to add a bike.</small>
+<output id="plans"></output>
+<div class="grid"><button class="primary">Save to draft</button><button type="button" id="remove">Delete model</button></div>
+</form></section>
+<section><h2>Publish your draft</h2>
+<p>Drafts stay in this browser. Download the saved catalogue, then <a target="_blank" rel="noopener" href="https://github.com/kenneth0829/SGHCalculator/upload/main">open GitHub upload ↗</a>. Upload the file named <b>index.html</b> and choose <b>Commit changes</b>. Only repository editors can publish.</p>
+<div class="grid"><button class="primary" id="download">Download index.html</button><button id="reset">Discard draft</button></div></section>
+</main>
+<script>
+const el=id=>document.getElementById(id), bike=el('bike'), form=el('edit'), statusLine=el('status');
+const pattern=/^  const models = (.*);$/m;
+async function source(){
+ const res=await fetch('./index.html',{cache:'no-store'});
+ if(!res.ok) throw Error('Cannot load calculator');
+ const html=await res.text();
+ return {html,base:html.match(pattern)[1]};
+}
+function exportPage(html,rows){
+ return html.replace(pattern,()=> '  const models = '+JSON.stringify(rows).replaceAll('<','\\u003c')+';')
+ .replace(/for \d+ models across \d+ brands/,'for '+rows.length+' models across '+new Set(rows.map(r=>r.brand)).size+' brands');
+}
+async function start(){
+ const {base}=await source(),key='sgh-catalog-draft-v1';
+ const draft=JSON.parse(localStorage.getItem(key)||'null');
+ let rows=draft?.base===base?draft.rows:JSON.parse(base);
+ const current=()=>rows.find(x=>x.id===Number(bike.value));
+ function refresh(id,msg){
+  bike.length=1;
+  rows.sort((a,b)=>a.name.localeCompare(b.name)).forEach(x=>bike.add(new Option(x.name,x.id)));
+  el('makes').replaceChildren(...Array.from(new Set(rows.map(x=>x.brand)),b=>new Option(b,b)));
+  bike.value=id; fill();
+  statusLine.textContent=rows.length+' models · '+msg;
+ }
+ function fill(){
+  const x=current();
+  el('brand').value=x?.brand||'';el('model').value=x?.modelName||'';
+  el('price').value=x?.price??'';el('minimum').value=x?.minimum??0;
+  el('rate').value=x?Number((x.monthlyRate*100).toFixed(9)):'';
+  el('years').value=x?.terms[0]||5;
+  el('remove').disabled=!x||rows.length===1;preview();
+ }
+ function read(){
+  const x=current(),brand=el('brand').value.trim(),modelName=el('model').value.trim(),name=brand+' '+modelName;
+  const price=+el('price').value, minimum=+el('minimum').value,monthlyRate=+el('rate').value/100,y=+el('years').value;
+  if(!form.matches(':valid')||!brand||!modelName||price<=minimum)return;
+  const common={brand,modelName,name};
+  if(x&&price===x.price&&minimum===x.minimum&&Math.abs(monthlyRate-x.monthlyRate)<1e-12&&y===x.terms[0])return {...x,...common};
+  return {...common,id:x?.id||Date.now(),price,minimum,monthlyRate,manual:true,calculationEnabled:true,terms:Array.from({length:y-1},(_,i)=>y-i),listedPlans:[],sourceUrl:''};
+ }
+ function preview(){
+  const x=read();
+  el('plans').textContent=x?(x.manual?'Estimated':'Listed')+' at minimum · '+x.terms.map(y=>y+' yr RM '+(x.listedPlans.find(p=>p.years===y)?.monthly??Math.round(((x.price-x.minimum)*x.monthlyRate*(y*12)+(x.price-x.minimum))/(y*12)))).join(' / '):'Fill in all fields. The deposit must be below the price.';
+ }
+ function save(next,id,msg){
+  try{localStorage.setItem(key,JSON.stringify({base,rows:next}))}catch{return alert('Draft could not be saved. Check browser storage.')}
+  rows=next;refresh(id,msg);window.scrollTo(0,0);
+ }
+ form.oninput=preview;bike.onchange=fill;
+ form.onsubmit=e=>{
+  e.preventDefault();const x=read();
+  if(!x)return alert('Check the name and down payment.');
+  if(rows.some(r=>r.id!==x.id&&r.name.toLowerCase()===x.name.toLowerCase()))return alert('That model already exists.');
+  save([...rows.filter(r=>r.id!==x.id),x],x.id,x.name+' saved in this browser');
+ };
+ el('remove').onclick=()=>{const x=current();if(x&&rows.length>1&&confirm('Remove '+x.name+' from your draft?'))save(rows.filter(r=>r!==x),'',x.name+' removed from draft')};
+ el('reset').onclick=()=>{if(confirm('Discard all draft changes?')){localStorage.removeItem(key);location.reload()}};
+ el('download').onclick=async()=>{
+  try{
+   const latest=await source();
+   if(latest.base!==base)return alert('The public catalogue changed. Reload before editing.');
+   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([exportPage(latest.html,rows)],{type:'text/html;charset=utf-8'}));a.download='index.html';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  }catch{alert('Unable to check the public catalogue. Please retry.')}
+ };
+ refresh(rows[0].id,draft?.base===base?'Local draft loaded':'Published catalogue loaded');
+ document.querySelector('main').hidden=false;
+}
+start().catch(()=>statusLine.textContent='Unable to open catalogue. Enable browser storage and reload this page.');
+</script></html>
